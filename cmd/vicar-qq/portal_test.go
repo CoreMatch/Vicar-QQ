@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CoreMatch/Vicar/bridge"
 	"github.com/CoreMatch/Vicar/bridgeapi"
@@ -26,6 +28,10 @@ func (portalTestAdapter) Instance() string { return "test-bot" }
 func (a portalTestAdapter) Send(_ context.Context, group, text, replyID string) bridge.Delivery {
 	a.replies <- bridge.Event{Group: group, Content: text, ID: replyID}
 	return bridge.Delivery{Status: "delivered"}
+}
+
+func (a portalTestAdapter) SendReferencedReply(ctx context.Context, event bridge.Event, text string) (bridge.Delivery, string) {
+	return a.Send(ctx, event.Group, text, event.ID), "ref-" + event.ID
 }
 
 func TestPortalMentionSubmitsOnceAndRepliesToSource(t *testing.T) {
@@ -95,5 +101,118 @@ func TestPortalAnswerRejectsIncompleteStreams(t *testing.T) {
 		if text, err := portalAnswer(strings.NewReader(stream)); err == nil || text != "" {
 			t.Fatalf("unexpected Portal Chat answer %q, %v", text, err)
 		}
+	}
+}
+
+func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
+	requests := make(chan []string, 12)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role  string
+				Parts []struct{ Text string }
+			}
+		}
+		if err := bridgeapi.Decode(r.Body, 32768, &payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		var messages []string
+		for _, message := range payload.Messages {
+			messages = append(messages, message.Role+":"+message.Parts[0].Text)
+		}
+		requests <- messages
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"type\":\"text-delta\",\"delta\":\"回答\"}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+	db, closeDB, err := bridgeapi.OpenSQLite(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB()
+	adapter := portalTestAdapter{replies: make(chan bridge.Event, 1)}
+	feature, err := withPortalChat(func(bridge.Dependencies) (bridge.Feature, error) {
+		return portalTestFeature{}, nil
+	}, map[string]string{"community": server.URL, "other": server.URL})(bridge.Dependencies{
+		DB: db, Adapter: adapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer feature.Close()
+	portal := feature.(*portalChat)
+	mention := func(group, sender, id, ref, text string, want []string, reply string) {
+		t.Helper()
+		portal.AdmitMention(bridge.Event{
+			Group: group, Sender: sender, ID: id, Reference: ref, Quoted: ref != "", Mentioned: true,
+		}, group, text)
+		portal.wg.Wait()
+		if len(requests) != 0 {
+			if got := <-requests; !slices.Equal(got, want) {
+				t.Errorf("%s request = %v, want %v", id, got, want)
+			}
+		} else if want != nil {
+			t.Errorf("%s did not reach Portal Chat", id)
+		}
+		if len(adapter.replies) == 0 {
+			if reply != "" {
+				t.Errorf("%s received no QQ reply", id)
+			}
+		} else if got := <-adapter.replies; got.Content != reply || got.Group != group || got.ID != id {
+			t.Errorf("%s QQ reply = %+v, want %q", id, got, reply)
+		}
+	}
+	mention("community", "A", "1", "", "怎么绑定？", []string{"user:怎么绑定？"}, "回答")
+	mention("community", "B", "2", "ref-1", "失败怎么办？", nil, portalMissingContext.zh)
+	mention("other", "A", "3", "ref-1", "失败怎么办？", nil, portalMissingContext.zh)
+	mention("community", "A", "4", "ref-1", "绑定", nil, "")
+	mention("community", "A", "5", "ref-1", "失败怎么办？",
+		[]string{"user:怎么绑定？", "assistant:回答", "user:失败怎么办？"}, "回答")
+	mention("community", "A", "6", "", "接着问：还有别的方法吗？",
+		[]string{"user:怎么绑定？", "assistant:回答", "user:失败怎么办？", "assistant:回答", "user:还有别的方法吗？"}, "回答")
+	mention("community", "A", "7", "ref-1", "绑定有什么用？",
+		[]string{"user:怎么绑定？", "assistant:回答", "user:绑定有什么用？"}, "回答")
+	mention("community", "A", "8", "", "继续问：还有什么？", nil, portalAmbiguousContext.zh)
+	mention("community", "A", "9", "ref-6", "还有呢？",
+		[]string{"user:怎么绑定？", "assistant:回答", "user:失败怎么办？", "assistant:回答", "user:还有别的方法吗？", "assistant:回答", "user:还有呢？"}, "回答")
+	mention("community", "A", "10", "ref-1", "第一问说了什么？", nil, portalMissingContext.zh)
+	mention("community", "B", "11", "", "服务器地址是什么？", []string{"user:服务器地址是什么？"}, "回答")
+}
+
+func TestPortalTopicSerializesTurnsAndExpiresAfterLastReply(t *testing.T) {
+	var topics portalTopics
+	now := time.Unix(1000, 0)
+	event := bridge.Event{Group: "community", Sender: "A"}
+	topic, hint := topics.begin(event, "first", false, now)
+	if topic == nil || hint != nil {
+		t.Fatal("first question failed to open a topic")
+	}
+	if _, hint := topics.begin(event, "while-busy", true, now); hint != &portalBusy {
+		t.Fatalf("in-flight topic was not kept exclusive: %v", hint)
+	}
+	topics.finish(topic, "first", portalTurn{answer: "回答", reference: "ref"}, now)
+
+	beforeExpiry := now.Add(portalTopicLifetime - time.Second)
+	if got, hint := topics.begin(event, "failed-follow-up", true, beforeExpiry); got != topic || hint != nil {
+		t.Fatalf("follow-up failed to reopen the topic: %v", hint)
+	}
+	topics.finish(topic, "failed-follow-up", portalTurn{}, beforeExpiry)
+	if len(topic.turns) != 1 || topic.turns[0].answer != "回答" {
+		t.Fatal("failed turn changed the visible history")
+	}
+	quoted := bridge.Event{Group: event.Group, Sender: event.Sender, Quoted: true, Reference: "ref"}
+	if got, hint := topics.begin(quoted, "expired", true, now.Add(portalTopicLifetime)); got != nil || hint != &portalMissingContext {
+		t.Fatalf("expired quote resolved: %v, %v", got, hint)
+	}
+
+	failed, hint := topics.begin(event, "failed-new", false, now)
+	if failed == nil || hint != nil {
+		t.Fatal("failed to reserve new topic")
+	}
+	topics.finish(failed, "failed-new", portalTurn{}, now)
+	if got, hint := topics.begin(event, "after-failure", true, now); got != nil || hint != &portalMissingContext {
+		t.Fatalf("failed first reply created history: %v, %v", got, hint)
 	}
 }

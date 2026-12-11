@@ -2,8 +2,12 @@ github.com/CoreMatch/Vicar v0.0.0-20261211145356-fc3c6bb157b8 h1:8S3y9ZzP9t5YhjF
 github.com/CoreMatch/Vicar v0.0.0-20261211145356-fc3c6bb157b8/go.mod h1:ZdMwzEpbENpcNBj5Qd+mB6FJ0ZoKMfenouveqNGbt1c=
 github.com/CoreMatch/Vicar v0.0.0-20261211153829-1db5a33980a0 h1:pwf8NeU6h5kS+URPIGQj3Jek/CnTgzfW7hRC8CIzHHE=
 github.com/CoreMatch/Vicar v0.0.0-20261211153829-1db5a33980a0/go.mod h1:ZdMwzEpbENpcNBj5Qd+mB6FJ0ZoKMfenouveqNGbt1c=
+github.com/CoreMatch/Vicar v0.0.0-20261211155224-c2df6a5197b5 h1:zEQ+pdCirEeoVUBqAnzl5GrU0+IhGTry03QlZrkHBu8=
+github.com/CoreMatch/Vicar v0.0.0-20261211155224-c2df6a5197b5/go.mod h1:ZdMwzEpbENpcNBj5Qd+mB6FJ0ZoKMfenouveqNGbt1c=
 github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211145434-83c042b5d970 h1:yZPdCvz6Sg3ALAeBh96r0sdecnfdWE8dzZ7Bjh1/etY=
 github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211145434-83c042b5d970/go.mod h1:dRCbvN3MtrT2Zl4zWpwm4PIGq2f3SLZbQ+VNk8C692A=
+github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211155258-84ac37347ee2 h1:F6oHR5+R/jlQMAtVBOweetXyIueutQujlzCc8l8hANY=
+github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211155258-84ac37347ee2/go.mod h1:dRCbvN3MtrT2Zl4zWpwm4PIGq2f3SLZbQ+VNk8C692A=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
 github.com/bsm/ginkgo/v2 v2.12.0/go.mod h1:SwYbGRRDovPVboqFv0tPTcG1sN61LM1Z4ARdbAV9g4c=
 github.com/bsm/gomega v1.27.10 h1:yeMWxP2pV2fG3FgAODIY8EiRE3dy0aeFYt4l7wh6yKA=

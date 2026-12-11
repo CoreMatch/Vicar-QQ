@@ -38,6 +38,57 @@ func TestGroupEvents(t *testing.T) {
 	}
 }
 
+func TestQuotedMentionKeepsOnlyTheReplyTextAndIndexes(t *testing.T) {
+	raw := `{"id":"one","group_openid":"group","author":{"member_openid":"user"},
+		"message_type":103,"content":"<@bot> 怎么绑？","msg_elements":[{"content":"quoted text"}],
+		"message_scene":{"ext":["msg_idx=REFIDX_original==","ref_msg_idx=REFIDX_answer==","auth_token=ignored"]}}`
+	got, accepted := normalized("GROUP_AT_MESSAGE_CREATE", []byte(raw))
+	if !accepted || !got.Mentioned || !got.Quoted || got.Plain || got.Content != "怎么绑？" ||
+		got.Reference != "REFIDX_answer==" || got.MessageIndex != "REFIDX_original==" {
+		t.Fatalf("unexpected quoted event: %+v, accepted = %v", got, accepted)
+	}
+	for _, rich := range []string{
+		strings.Replace(raw, `"message_type":103`, `"message_type":102`, 1),
+		strings.Replace(raw, `"message_type":103`, `"message_type":103,"attachments":[{}]`, 1),
+	} {
+		event, accepted := normalized("GROUP_AT_MESSAGE_CREATE", []byte(rich))
+		if !accepted || event.Quoted || event.Plain {
+			t.Fatalf("rich quote accepted as chat text: %+v", event)
+		}
+	}
+}
+
+func TestSendReferencedReplyUsesSeparateQQIndexes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":"120"}`))
+			return
+		}
+		var payload struct {
+			ID        string `json:"msg_id"`
+			Sequence  int    `json:"msg_seq"`
+			Reference struct {
+				ID string `json:"message_id"`
+			} `json:"message_reference"`
+		}
+		if err := bridgeapi.Decode(r.Body, 8192, &payload); err != nil {
+			t.Error(err)
+		} else if payload.ID != "incoming" || payload.Sequence != 1 || payload.Reference.ID != "REFIDX_original" {
+			t.Errorf("unexpected QQ reply payload: %+v", payload)
+		}
+		_, _ = w.Write([]byte(`{"id":"outgoing","ext_info":{"ref_idx":"REFIDX_answer"}}`))
+	}))
+	defer server.Close()
+	adapter := New("app", "secret")
+	adapter.apiURL, adapter.tokenURL = server.URL, server.URL+"/token"
+	result, ref := adapter.SendReferencedReply(context.Background(), bridge.Event{
+		Group: "group", ID: "incoming", MessageIndex: "REFIDX_original",
+	}, "answer")
+	if result.Status != "delivered" || ref != "REFIDX_answer" {
+		t.Fatalf("unexpected delivery result: %+v, reference %q", result, ref)
+	}
+}
+
 func TestPanelMediaAndActiveSendUseQQV2(t *testing.T) {
 	var messages []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -43,18 +43,24 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 		message.ID == "" || message.Group == "" || (message.Content == nil && !at) {
 		return bridge.Event{}, false
 	}
-	event := bridge.Event{
-		Group: message.Group, ID: message.ID, Sender: message.Author.MemberID, Bot: message.Author.Bot,
-		Plain: (len(message.MessageType) == 0 || string(message.MessageType) == "0") &&
-			len(message.Attachments) == 0 && len(message.Elements) == 0 &&
-			(len(message.Ark) == 0 || string(message.Ark) == "null" || string(message.Ark) == "false"),
-	}
+	event := bridge.Event{Group: message.Group, ID: message.ID, Sender: message.Author.MemberID, Bot: message.Author.Bot}
 	for _, extension := range message.Scene.Ext {
 		name, value, found := strings.Cut(extension, "=")
-		if found && strings.TrimSpace(name) == "ref_msg_idx" && strings.TrimSpace(value) != "" {
-			event.Plain = false
+		if !found {
+			continue
+		}
+		switch strings.TrimSpace(name) {
+		case "msg_idx":
+			event.MessageIndex = strings.TrimSpace(value)
+		case "ref_msg_idx":
+			event.Reference = strings.TrimSpace(value)
 		}
 	}
+	kindText := len(message.MessageType) == 0 || string(message.MessageType) == "0"
+	textOnly := len(message.Attachments) == 0 &&
+		(len(message.Ark) == 0 || string(message.Ark) == "null" || string(message.Ark) == "false")
+	event.Quoted = textOnly && (string(message.MessageType) == "103" || (kindText && event.Reference != ""))
+	event.Plain = textOnly && kindText && !event.Quoted && len(message.Elements) == 0
 	if message.Content != nil {
 		event.Content = *message.Content
 	}

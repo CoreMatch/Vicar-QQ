@@ -168,6 +168,22 @@ func (a *Adapter) Send(ctx context.Context, group, text, replyID string) bridge.
 	return deliveryError(a.api(ctx, "POST", messages(group), payload, nil))
 }
 
+// SendReferencedReply returns QQ's reference index for the visible reply.
+func (a *Adapter) SendReferencedReply(ctx context.Context, event bridge.Event, text string) (bridge.Delivery, string) {
+	payload := map[string]any{"msg_type": 0, "content": text}
+	setReply(payload, event.ID)
+	if event.MessageIndex != "" {
+		payload["message_reference"] = map[string]string{"message_id": event.MessageIndex}
+	}
+	var reply struct {
+		ExtInfo struct {
+			Reference string `json:"ref_idx"`
+		} `json:"ext_info"`
+	}
+	result := deliveryError(a.api(ctx, "POST", messages(event.Group), payload, &reply))
+	return result, reply.ExtInfo.Reference
+}
+
 func (a *Adapter) SendGIF(ctx context.Context, group string, gif []byte, replyID, caption string) bridge.Delivery {
 	var upload struct {
 		FileInfo string `json:"file_info"`
