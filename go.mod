@@ -3,8 +3,8 @@ module github.com/CoreMatch/Vicar-QQ
 go 1.26.4
 
 require (
-	github.com/CoreMatch/Vicar v0.0.0-20261211143646-b37ff542d37c
-	github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211144403-8feda45947c0
+	github.com/CoreMatch/Vicar v0.0.0-20261211145356-fc3c6bb157b8
+	github.com/CoreMatch/Vicar-Armorial v0.0.0-20261211145434-83c042b5d970
 	github.com/gorilla/websocket v1.5.3
 )
 

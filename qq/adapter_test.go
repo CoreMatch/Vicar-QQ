@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CoreMatch/Vicar-Armorial/community"
 	"github.com/CoreMatch/Vicar/bridge"
 	"github.com/CoreMatch/Vicar/bridgeapi"
 	"github.com/gorilla/websocket"
@@ -70,7 +69,7 @@ func TestPanelMediaAndActiveSendUseQQV2(t *testing.T) {
 	a := New("app", "secret")
 	a.apiURL, a.tokenURL = server.URL, server.URL+"/token"
 	ctx := context.Background()
-	panel := community.Panel{Markdown: "**Vicar**", Rows: [][]community.Button{{
+	panel := bridge.Panel{Markdown: "**Vicar**", Rows: [][]bridge.Button{{
 		{ID: "link", URL: "https://armorial.example/vicar", Hint: "web"},
 		{ID: "bind", Command: "绑定", Enter: true},
 	}}}

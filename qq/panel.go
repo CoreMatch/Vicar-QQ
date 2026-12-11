@@ -3,11 +3,10 @@ package qq
 import (
 	"context"
 
-	"github.com/CoreMatch/Vicar-Armorial/community"
 	"github.com/CoreMatch/Vicar/bridge"
 )
 
-func (a *Adapter) SendPanel(ctx context.Context, group string, panel community.Panel, replyID string) bridge.Delivery {
+func (a *Adapter) SendPanel(ctx context.Context, group string, panel bridge.Panel, replyID string) bridge.Delivery {
 	rows := make([]map[string]any, 0, len(panel.Rows))
 	for _, row := range panel.Rows {
 		buttons := make([]map[string]any, 0, len(row))
