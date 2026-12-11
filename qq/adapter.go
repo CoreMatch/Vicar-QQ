@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,14 +107,21 @@ func (a *Adapter) request(ctx context.Context, method, endpoint, token string, b
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		var payload struct {
-			Code int `json:"code"`
+			Code      int `json:"code"`
+			ErrorCode int `json:"err_code"`
 		}
 		_ = bridgeapi.Decode(res.Body, 64*1024, &payload)
+		if payload.Code == 0 {
+			payload.Code = payload.ErrorCode
+		}
 		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
 		return &responseError{res.StatusCode, payload.Code, time.Duration(max(0, min(seconds, 3600))) * time.Second}
 	}
+	if strings.Contains(res.Header.Get("Content-Type"), "text/html") {
+		return errors.New("QQ API returned HTML")
+	}
 	if reply == nil {
-		return nil
+		reply = new(json.RawMessage)
 	}
 	return bridgeapi.Decode(res.Body, 64*1024, reply)
 }

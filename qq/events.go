@@ -3,6 +3,7 @@ package qq
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
 
 	"github.com/CoreMatch/Vicar/bridge"
 )
@@ -48,7 +49,8 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 			(len(message.Ark) == 0 || string(message.Ark) == "null" || string(message.Ark) == "false"),
 	}
 	for _, extension := range message.Scene.Ext {
-		if len(extension) > len("ref_msg_idx=") && extension[:len("ref_msg_idx=")] == "ref_msg_idx=" {
+		name, value, found := strings.Cut(extension, "=")
+		if found && strings.TrimSpace(name) == "ref_msg_idx" && strings.TrimSpace(value) != "" {
 			event.Plain = false
 		}
 	}

@@ -25,7 +25,7 @@ func TestGroupEvents(t *testing.T) {
 		{"GROUP_AT_MESSAGE_CREATE", `"content":"<@other> /ha status","mentions":[{"id":"other","is_you":false}]`, "<@other> /ha status", false, true, true},
 		{"GROUP_AT_MESSAGE_CREATE", `"content":null`, "", true, true, true},
 		{"GROUP_MESSAGE_CREATE", `"content":"/ha status","message_type":103`, "/ha status", false, false, true},
-		{"GROUP_MESSAGE_CREATE", `"content":"/ha status","message_scene":{"ext":["ref_msg_idx=3"]}`, "/ha status", false, false, true},
+		{"GROUP_MESSAGE_CREATE", `"content":"/ha status","message_scene":{"ext":[" ref_msg_idx = 3 "]}`, "/ha status", false, false, true},
 		{"C2C_MESSAGE_CREATE", `"content":"/ha status"`, "", false, false, false},
 	}
 	for _, test := range tests {
