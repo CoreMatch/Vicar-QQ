@@ -1,0 +1,161 @@
+package qq
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CoreMatch/Vicar-Armorial/community"
+	"github.com/CoreMatch/Vicar/bridge"
+	"github.com/CoreMatch/Vicar/bridgeapi"
+	"github.com/gorilla/websocket"
+)
+
+func TestGroupEvents(t *testing.T) {
+	tests := []struct {
+		event, fields, text        string
+		mentioned, plain, accepted bool
+	}{
+		{"GROUP_MESSAGE_CREATE", `"content":"/mc status"`, "/mc status", false, true, true},
+		{"GROUP_MESSAGE_CREATE", `"content":"<@bot> ha status","mentions":[{"member_openid":"bot","is_you":true}]`, "ha status", true, true, true},
+		{"GROUP_AT_MESSAGE_CREATE", `"content":"<@!bot> mc status"`, "mc status", true, true, true},
+		{"GROUP_AT_MESSAGE_CREATE", `"content":"<@other> /ha status","mentions":[{"id":"other","is_you":false}]`, "<@other> /ha status", false, true, true},
+		{"GROUP_AT_MESSAGE_CREATE", `"content":null`, "", true, true, true},
+		{"GROUP_MESSAGE_CREATE", `"content":"/ha status","message_type":103`, "/ha status", false, false, true},
+		{"GROUP_MESSAGE_CREATE", `"content":"/ha status","message_scene":{"ext":["ref_msg_idx=3"]}`, "/ha status", false, false, true},
+		{"C2C_MESSAGE_CREATE", `"content":"/ha status"`, "", false, false, false},
+	}
+	for _, test := range tests {
+		body := `{"id":"one","group_openid":"group","author":{"member_openid":"user"},"message_type":0,` + test.fields + `}`
+		got, accepted := normalized(test.event, []byte(body))
+		if accepted != test.accepted || got.Plain != test.plain || got.Mentioned != test.mentioned || got.Content != test.text {
+			t.Errorf("%s %s: %+v, accepted = %v", test.event, test.fields, got, accepted)
+		}
+	}
+}
+
+func TestPanelMediaAndActiveSendUseQQV2(t *testing.T) {
+	var messages []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":"120"}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "QQBot token" {
+			t.Error("missing QQ authorization")
+		}
+		var body map[string]any
+		if err := bridgeapi.Decode(r.Body, 8192, &body); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/groups/group/files":
+			if body["file_data"] != "R0lG" || body["srv_send_msg"] != false {
+				t.Errorf("unexpected media body: %+v", body)
+			}
+			_, _ = w.Write([]byte(`{"file_info":"file"}`))
+		case "/v2/groups/group/messages":
+			messages = append(messages, body)
+			_, _ = w.Write([]byte("{}"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	a := New("app", "secret")
+	a.apiURL, a.tokenURL = server.URL, server.URL+"/token"
+	ctx := context.Background()
+	panel := community.Panel{Markdown: "**Vicar**", Rows: [][]community.Button{{
+		{ID: "link", URL: "https://armorial.example/vicar", Hint: "web"},
+		{ID: "bind", Command: "绑定", Enter: true},
+	}}}
+	for _, delivered := range []bridge.Delivery{
+		a.SendPanel(ctx, "group", panel, "panel-reply"),
+		a.SendGIF(ctx, "group", []byte("GIF"), "media-reply", "caption"),
+		a.Send(ctx, "group", "notice", ""),
+	} {
+		if delivered.Status != "delivered" {
+			t.Fatal(delivered)
+		}
+	}
+	if len(messages) != 3 || messages[0]["msg_type"] != float64(2) ||
+		messages[0]["msg_id"] != "panel-reply" || messages[1]["msg_id"] != "media-reply" ||
+		messages[1]["msg_type"] != float64(7) || messages[2]["msg_id"] != nil {
+		t.Fatalf("unexpected send payloads: %+v", messages)
+	}
+}
+
+func TestGatewayIdentifyAndResume(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		state := session{}
+		if resume {
+			seq := int64(41)
+			state = session{"session", &seq}
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upgrader := websocket.Upgrader{}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]int{"heartbeat_interval": 1000}})
+			var command struct {
+				Op int
+				D  map[string]any
+			}
+			if err := conn.ReadJSON(&command); err != nil {
+				t.Error(err)
+				return
+			}
+			kind := "READY"
+			if resume {
+				kind = "RESUMED"
+				if command.Op != 6 || command.D["session_id"] != "session" || command.D["seq"] != float64(41) {
+					t.Errorf("unexpected resume: %+v", command)
+				}
+			} else if command.Op != 2 || command.D["intents"] != float64(1<<25) {
+				t.Errorf("unexpected identify: %+v", command)
+			}
+			_ = conn.WriteJSON(map[string]any{"op": 0, "s": 42, "t": kind, "d": map[string]string{"session_id": "session"}})
+			_ = conn.WriteJSON(map[string]any{"op": 0, "s": 43, "t": "GROUP_MESSAGE_CREATE", "d": map[string]any{
+				"id": "message", "group_openid": "group", "content": "/mc status", "author": map[string]string{"member_openid": "user"},
+			}})
+			// Leave the connection open until the client has processed both events.
+			for {
+				if err := conn.ReadJSON(&command); err != nil {
+					return
+				}
+				if command.Op == 1 {
+					_ = conn.WriteJSON(map[string]any{"op": 11})
+				}
+			}
+		}))
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		a := New("app", "secret")
+		a.token, a.expires = "token", time.Now().Add(time.Hour)
+		ctx, stop := context.WithTimeout(context.Background(), time.Second)
+		delivered := false
+		err = a.loop(ctx, conn, &state, func(e bridge.Event) {
+			delivered = a.Ready() && e.Content == "/mc status"
+			stop()
+		})
+		stop()
+		_ = conn.Close()
+		server.Close()
+		if err != nil || !delivered || state.id != "session" || state.sequence == nil || *state.sequence != 43 {
+			t.Fatalf("gateway delivery: ready=%t delivered=%t session=%+v, %v", a.Ready(), delivered, state, err)
+		}
+	}
+}
