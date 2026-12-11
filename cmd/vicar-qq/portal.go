@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -177,6 +178,20 @@ func (p *portalChat) Close() {
 	p.Feature.Close()
 }
 
+const portalDeepReasoningKeywords = `深[度入](?:思考|分析|推理)|仔[细細]思考|(?:详细|詳細)推理|\b(?:deep[\s-]+(?:thinking|reasoning|analysis)|think\s+(?:deeply|carefully))\b`
+
+var (
+	portalDeepReasoning     = regexp.MustCompile(`(?i)(?:` + portalDeepReasoningKeywords + `)`)
+	portalSkipDeepReasoning = regexp.MustCompile(`(?i)(?:不需要|不要|不用|不必|无需|無需|\b(?:no|skip|do not|don't)\b)\s*(?:` + portalDeepReasoningKeywords + `)`)
+)
+
+func portalReasoningEffort(question string) string {
+	if portalDeepReasoning.MatchString(question) && !portalSkipDeepReasoning.MatchString(question) {
+		return "high"
+	}
+	return "low"
+}
+
 func (p *portalChat) ask(endpoint, id, question, locale string, history []portalTurn) (string, error) {
 	type part struct {
 		Type string `json:"type"`
@@ -196,7 +211,10 @@ func (p *portalChat) ask(endpoint, id, question, locale string, history []portal
 			textMessage(turn.id+":reply", "assistant", turn.answer))
 	}
 	messages = append(messages, textMessage(id, "user", question))
-	body, err := json.Marshal(map[string][]message{"messages": messages})
+	body, err := json.Marshal(struct {
+		Messages        []message `json:"messages"`
+		ReasoningEffort string    `json:"reasoningEffort"`
+	}{Messages: messages, ReasoningEffort: portalReasoningEffort(question)})
 	if err != nil {
 		return "", err
 	}

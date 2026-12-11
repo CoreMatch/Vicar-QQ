@@ -120,10 +120,15 @@ func TestPortalAnswerRejectsIncompleteStreams(t *testing.T) {
 }
 
 func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
-	requests := make(chan []string, 12)
+	type portalRequest struct {
+		messages []string
+		effort   string
+	}
+	requests := make(chan portalRequest, 12)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
-			Messages []struct {
+			ReasoningEffort string
+			Messages        []struct {
 				Role  string
 				Parts []struct{ Text string }
 			}
@@ -137,7 +142,7 @@ func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
 		for _, message := range payload.Messages {
 			messages = append(messages, message.Role+":"+message.Parts[0].Text)
 		}
-		requests <- messages
+		requests <- portalRequest{messages, payload.ReasoningEffort}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"type\":\"text-delta\",\"delta\":\"回答\"}\n\ndata: [DONE]\n\n"))
 	}))
@@ -169,8 +174,12 @@ func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(requests) != 0 {
-			if got := <-requests; !slices.Equal(got, want) {
-				t.Errorf("%s request = %v, want %v", id, got, want)
+			wantEffort := "low"
+			if id == "11" {
+				wantEffort = "high"
+			}
+			if got := <-requests; !slices.Equal(got.messages, want) || got.effort != wantEffort {
+				t.Errorf("%s request = %+v, want messages %v and effort %s", id, got, want, wantEffort)
 			}
 		} else if want != nil {
 			t.Errorf("%s did not reach Portal Chat", id)
@@ -197,7 +206,23 @@ func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
 	mention("community", "A", "9", "ref-6", "还有呢？",
 		[]string{"user:怎么绑定？", "assistant:回答", "user:失败怎么办？", "assistant:回答", "user:还有别的方法吗？", "assistant:回答", "user:还有呢？"}, "回答")
 	mention("community", "A", "10", "ref-1", "第一问说了什么？", nil, portalMissingContext.zh)
-	mention("community", "B", "11", "", "服务器地址是什么？", []string{"user:服务器地址是什么？"}, "回答")
+	mention("community", "B", "11", "", "请深度思考：服务器地址是什么？", []string{"user:请深度思考：服务器地址是什么？"}, "回答")
+	mention("community", "B", "12", "ref-11", "还有别的地址吗？",
+		[]string{"user:请深度思考：服务器地址是什么？", "assistant:回答", "user:还有别的地址吗？"}, "回答")
+}
+
+func TestPortalReasoningEffort(t *testing.T) {
+	for question, want := range map[string]string{
+		"请深入分析这个问题":                       "high",
+		"Please THINK   DEEPLY about it.": "high",
+		"不用深度思考，直接给我结论":                   "low",
+		"Don't think deeply about it.":    "low",
+		"What is the server address?":     "low",
+	} {
+		if got := portalReasoningEffort(question); got != want {
+			t.Errorf("portalReasoningEffort(%q) = %q, want %q", question, got, want)
+		}
+	}
 }
 
 func TestPortalTopicSerializesTurnsAndExpiresAfterLastReply(t *testing.T) {
