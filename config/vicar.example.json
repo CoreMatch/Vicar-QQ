@@ -3,6 +3,7 @@
   "database": "vicar.sqlite",
   "source": "urn:vicar:example",
   "qq": { "appIdEnv": "QQ_APP_ID", "appSecretEnv": "QQ_APP_SECRET" },
+  "portalChat": { "url": "https://samuelcheston.com/api/chat", "destinations": ["community"] },
   "accounts": {
     "panelURL": "https://armorial.example.com/vicar",
     "armorialURL": "http://127.0.0.1:2778",

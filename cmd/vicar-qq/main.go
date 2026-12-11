@@ -21,6 +21,10 @@ func run(ctx context.Context, args []string) error {
 	var config bridge.Config
 	var extensions struct {
 		community.Config
+		PortalChat struct {
+			URL          string   `json:"url"`
+			Destinations []string `json:"destinations"`
+		} `json:"portalChat"`
 		QQ struct {
 			AppIDEnv     string `json:"appIdEnv"`
 			AppSecretEnv string `json:"appSecretEnv"`
@@ -40,6 +44,20 @@ func run(ctx context.Context, args []string) error {
 	register, err := extensions.Config.Register(config)
 	if err != nil {
 		return err
+	}
+	if len(extensions.PortalChat.Destinations) > 0 {
+		endpoint, err := bridgeapi.ServiceURL(extensions.PortalChat.URL, false)
+		if err != nil {
+			return errors.New("invalid Portal Chat URL")
+		}
+		portalRoutes := make(map[string]string)
+		for _, destination := range extensions.PortalChat.Destinations {
+			if _, ok := config.Groups[destination]; !ok {
+				return errors.New("unknown Portal Chat destination " + destination)
+			}
+			portalRoutes[destination] = endpoint
+		}
+		register = withPortalChat(register, portalRoutes)
 	}
 	return bridge.Serve(ctx, config, qq.New(appID, appSecret), register)
 }

@@ -9,6 +9,7 @@ import (
 )
 
 var leadingMention = regexp.MustCompile(`^[ \t]*<@!?([^>]+)>[ \t]*`)
+var mentionMarker = regexp.MustCompile(`<@!?([^>]+)>`)
 
 type groupMessage struct {
 	ID          string            `json:"id"`
@@ -58,20 +59,33 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 		event.Content = *message.Content
 	}
 	match := leadingMention.FindStringSubmatch(event.Content)
-	if match == nil {
+	if at && len(message.Mentions) == 0 {
+		event.Mentioned = true
+		if match != nil {
+			event.Content = event.Content[len(match[0]):]
+		} else if markers := mentionMarker.FindAllStringIndex(event.Content, 2); len(markers) == 1 {
+			start, end := markers[0][0], markers[0][1]
+			event.Content = event.Content[:start] + event.Content[end:]
+		}
+		return event, true
+	}
+	if mentionMarker.FindStringIndex(event.Content) == nil {
 		event.Mentioned = at
 		return event, true
 	}
-	self := at && len(message.Mentions) == 0
-	for _, mention := range message.Mentions {
-		if mention.Self && (mention.ID == match[1] || mention.MemberID == match[1]) {
-			self = true
-			break
+	event.Content = mentionMarker.ReplaceAllStringFunc(event.Content, func(marker string) string {
+		id := marker[2 : len(marker)-1]
+		id = strings.TrimPrefix(id, "!")
+		for _, mention := range message.Mentions {
+			if mention.Self && (mention.ID == id || mention.MemberID == id) {
+				event.Mentioned = true
+				return ""
+			}
 		}
-	}
-	if self {
-		event.Mentioned = true
-		event.Content = event.Content[len(match[0]):]
+		return marker
+	})
+	if event.Mentioned {
+		event.Content = strings.TrimLeft(event.Content, " \t")
 	}
 	return event, true
 }

@@ -20,6 +20,8 @@ func TestGroupEvents(t *testing.T) {
 	}{
 		{"GROUP_MESSAGE_CREATE", `"content":"/mc status"`, "/mc status", false, true, true},
 		{"GROUP_MESSAGE_CREATE", `"content":"<@bot> ha status","mentions":[{"member_openid":"bot","is_you":true}]`, "ha status", true, true, true},
+		{"GROUP_AT_MESSAGE_CREATE", `"content":"你好 <@!bot>","mentions":[{"id":"bot","is_you":true}]`, "你好 ", true, true, true},
+		{"GROUP_AT_MESSAGE_CREATE", `"content":"你好 <@bot>"`, "你好 ", true, true, true},
 		{"GROUP_AT_MESSAGE_CREATE", `"content":"<@!bot> mc status"`, "mc status", true, true, true},
 		{"GROUP_AT_MESSAGE_CREATE", `"content":"<@other> /ha status","mentions":[{"id":"other","is_you":false}]`, "<@other> /ha status", false, true, true},
 		{"GROUP_AT_MESSAGE_CREATE", `"content":null`, "", true, true, true},
