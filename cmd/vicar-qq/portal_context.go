@@ -95,7 +95,16 @@ func (s *portalTopics) begin(event bridge.Event, id string, followup bool, now t
 		}
 	}
 	if len(s.topics) >= portalTopicLimit {
-		return nil, &portalBusy
+		var oldestID string
+		var oldest *portalTopic
+		for id, topic := range s.topics {
+			if !topic.busy && (oldest == nil || topic.lastReply.Before(oldest.lastReply)) {
+				oldestID, oldest = id, topic
+			}
+		}
+		if oldest != nil {
+			delete(s.topics, oldestID)
+		}
 	}
 	topic := &portalTopic{group: event.Group, sender: event.Sender, turns: history, busy: true}
 	if s.topics == nil {

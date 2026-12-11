@@ -34,6 +34,21 @@ func (a portalTestAdapter) SendReferencedReply(ctx context.Context, event bridge
 	return a.Send(ctx, event.Group, text, event.ID), "ref-" + event.ID
 }
 
+func waitForPortalIdle(t *testing.T, portal *portalChat) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		var count int
+		if err := portal.db.QueryRow("SELECT count(*) FROM portal_queue WHERE finished IS NULL").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("Portal Chat queue did not drain")
+}
+
 func TestPortalMentionSubmitsOnceAndRepliesToSource(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +98,7 @@ func TestPortalMentionSubmitsOnceAndRepliesToSource(t *testing.T) {
 	portal.AdmitMention(event, "other", "你好")
 	portal.AdmitMention(event, "community", " 你好 ")
 	portal.AdmitMention(event, "community", "你好")
-	portal.wg.Wait()
+	waitForPortalIdle(t, portal)
 	if requests.Load() != 1 || len(adapter.replies) != 1 {
 		t.Fatalf("expected one request and reply, got %d requests and %d replies", requests.Load(), len(adapter.replies))
 	}
@@ -148,7 +163,11 @@ func TestPortalUsesOnlyTheSelectedConversation(t *testing.T) {
 		portal.AdmitMention(bridge.Event{
 			Group: group, Sender: sender, ID: id, Reference: ref, Quoted: ref != "", Mentioned: true,
 		}, group, text)
-		portal.wg.Wait()
+		waitForPortalIdle(t, portal)
+		// Exercise conversation selection independently of the rate window.
+		if _, err := db.Exec("UPDATE portal_queue SET started=? WHERE finished IS NOT NULL", time.Now().Add(-time.Minute).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
 		if len(requests) != 0 {
 			if got := <-requests; !slices.Equal(got, want) {
 				t.Errorf("%s request = %v, want %v", id, got, want)

@@ -31,13 +31,14 @@ type portalChat struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	slots   chan struct{}
+	wake    chan struct{}
 	wg      sync.WaitGroup
 	topics  portalTopics
 }
 
 func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string) bridge.FeatureRegistrar {
 	return func(deps bridge.Dependencies) (bridge.Feature, error) {
-		if _, err := deps.DB.Exec("CREATE TABLE IF NOT EXISTS portal_mention (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL)"); err != nil {
+		if _, err := deps.DB.Exec(portalQueueSchema); err != nil {
 			return nil, err
 		}
 		feature, err := register(deps)
@@ -45,76 +46,93 @@ func withPortalChat(register bridge.FeatureRegistrar, routes map[string]string) 
 			return nil, err
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		return &portalChat{
+		portal := &portalChat{
 			Feature: feature, db: deps.DB, adapter: deps.Adapter, groups: deps.Groups, routes: routes,
 			client: bridgeapi.Client(125 * time.Second), ctx: ctx, cancel: cancel, slots: make(chan struct{}, 4),
-		}, nil
+			wake: make(chan struct{}, 1),
+		}
+		portal.wg.Go(portal.dispatch)
+		portal.notifyQueue()
+		return portal, nil
 	}
 }
 
 func (p *portalChat) AdmitMention(event bridge.Event, destination, text string) {
-	endpoint := p.routes[destination]
 	text = bridge.PlainText(text)
-	if endpoint == "" || text == "" || (event.Quoted && community.IsCommand(text, true)) {
+	if p.routes[destination] == "" || text == "" || (event.Quoted && community.IsCommand(text, true)) {
 		return
 	}
-	select {
-	case p.slots <- struct{}{}:
-	default:
-		return
-	}
-	identity, _ := json.Marshal([]string{p.adapter.Instance(), event.Group, event.ID})
-	id := bridgeapi.Fingerprint(string(identity))
-	now := time.Now()
-	row, err := p.db.ExecContext(p.ctx, "INSERT OR IGNORE INTO portal_mention VALUES (?,?)", id, now.UnixMilli())
-	if err != nil {
-		<-p.slots
+	if err := p.enqueue(event, destination, text); err != nil {
 		if p.ctx.Err() == nil {
-			slog.Warn("Could not admit Portal Chat mention")
-		}
-		return
-	}
-	if count, _ := row.RowsAffected(); count == 0 {
-		<-p.slots
-		return
-	}
-	question, followup := portalQuestion(text)
-	var topic *portalTopic
-	var hint *portalHint
-	if question == "" {
-		hint = &portalMissingQuestion
-	} else {
-		topic, hint = p.topics.begin(event, id, followup, now)
-	}
-	locale := p.groups[destination].Locale
-	p.wg.Go(func() {
-		defer func() { <-p.slots }()
-		if hint != nil {
-			p.reply(event, hint.text(locale))
-			return
-		}
-		var history []portalTurn
-		turn := portalTurn{id: id, question: question}
-		if topic != nil {
-			history = topic.turns
-			defer func() { p.topics.finish(topic, id, turn, time.Now()) }()
-		}
-		answer, err := p.ask(endpoint, id, question, locale, history)
-		if p.ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			slog.Warn("Portal Chat request failed", "error", err)
+			slog.Warn("Could not queue Portal Chat question", "error", err)
 			p.reply(event, portalHint{
-				zh: "Samuel Portal Chat 暂时无法回答，请稍后再试。",
-				en: "Samuel Portal Chat is temporarily unavailable. Please try again shortly.",
-			}.text(locale))
-			return
+				zh: "暂时无法将问题加入队列，请稍后重新发送。",
+				en: "The queue is temporarily unavailable. Please resend your question shortly.",
+			}.text(p.groups[destination].Locale))
 		}
-		if result, reference := p.reply(event, answer); result.Status == "delivered" {
-			turn.answer, turn.reference = answer, reference
+		return
+	}
+	p.notifyQueue()
+}
+
+func (p *portalChat) process(job portalJob) error {
+	if err := p.answerJob(job); err != nil {
+		return err
+	}
+	return p.finishJob(job.id)
+}
+
+func (p *portalChat) answerJob(job portalJob) error {
+	answer := job.answer
+	turn := portalTurn{id: job.id}
+	generated := false
+	if answer == "" {
+		endpoint, locale := p.routes[job.destination], p.groups[job.destination].Locale
+		question, followup := portalQuestion(job.text)
+		turn.question = question
+		var topic *portalTopic
+		var hint *portalHint
+		switch {
+		case endpoint == "":
+			hint = &portalUnavailable
+		case question == "":
+			hint = &portalMissingQuestion
+		default:
+			topic, hint = p.topics.begin(job.event, job.id, followup, time.Now())
 		}
-	})
+		if hint != nil {
+			answer = hint.text(locale)
+		} else {
+			var history []portalTurn
+			if topic != nil {
+				history = topic.turns
+				defer func() { p.topics.finish(topic, job.id, turn, time.Now()) }()
+			}
+			var err error
+			answer, err = p.ask(endpoint, job.id, question, locale, history)
+			if p.ctx.Err() != nil {
+				return p.ctx.Err()
+			}
+			if err != nil {
+				slog.Warn("Portal Chat request failed", "error", err)
+				answer = portalUnavailable.text(locale)
+			} else {
+				generated = true
+			}
+		}
+		if _, err := p.db.ExecContext(p.ctx, "UPDATE portal_queue SET answer=? WHERE id=?", answer, job.id); err != nil {
+			return err
+		}
+	}
+	if result, reference := p.reply(job.event, answer); result.Status == "delivered" && generated {
+		turn.answer, turn.reference = answer, reference
+	}
+	return nil
+}
+
+var portalUnavailable = portalHint{
+	zh: "Samuel Portal Chat 暂时无法回答，请稍后再试。",
+	en: "Samuel Portal Chat is temporarily unavailable. Please try again shortly.",
 }
 
 func (h portalHint) text(locale string) string {
@@ -145,6 +163,9 @@ func (p *portalChat) Cleanup(now time.Time) error {
 	p.topics.prune(now)
 	p.topics.mu.Unlock()
 	if _, err := p.db.Exec("DELETE FROM portal_mention WHERE admitted<=?", now.Add(-24*time.Hour).UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := p.db.Exec("DELETE FROM portal_queue WHERE finished<=?", now.Add(-24*time.Hour).UnixMilli()); err != nil {
 		return err
 	}
 	return p.Feature.Cleanup(now)
