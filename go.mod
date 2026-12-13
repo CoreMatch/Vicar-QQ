@@ -4,7 +4,7 @@ go 1.26.4
 
 require (
 	github.com/CoreMatch/Vicar v0.0.0-20261213084023-3f79f09a582d
-	github.com/CoreMatch/Vicar-Armorial v0.0.0-20261213094021-5b62b7e791e1
+	github.com/CoreMatch/Vicar-Armorial v0.0.0-20261213100830-0dfc3a23c902
 	github.com/gorilla/websocket v1.5.3
 )
 

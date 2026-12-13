@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CoreMatch/Vicar/bridge"
@@ -21,6 +22,7 @@ type session struct {
 }
 
 type packet struct {
+	ID       string          `json:"id"`
 	Op       int             `json:"op"`
 	Data     json.RawMessage `json:"d"`
 	Sequence *int64          `json:"s"`
@@ -28,10 +30,35 @@ type packet struct {
 }
 
 func (a *Adapter) Run(ctx context.Context, admit func(bridge.Event)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var pages sync.WaitGroup
+	defer func() {
+		cancel()
+		pages.Wait()
+	}()
+	pageSlots := make(chan struct{}, 8)
+	interaction := func(event packet) {
+		if a.portalPageHandler == nil {
+			return
+		}
+		click, id, valid := parsePortalPageClick(event)
+		if !valid {
+			return
+		}
+		select {
+		case pageSlots <- struct{}{}:
+			pages.Go(func() {
+				defer func() { <-pageSlots }()
+				a.handlePortalPageClick(ctx, click, id)
+			})
+		default:
+			slog.Warn("QQ Portal button queue is full")
+		}
+	}
 	var session session
 	delay := time.Second
 	for ctx.Err() == nil {
-		err := a.connect(ctx, &session, admit)
+		err := a.connect(ctx, &session, admit, interaction)
 		wasReady := a.ready.Swap(false)
 		if ctx.Err() != nil {
 			break
@@ -63,7 +90,7 @@ func errorType(err error) string {
 	return "connection error"
 }
 
-func (a *Adapter) connect(ctx context.Context, state *session, admit func(bridge.Event)) error {
+func (a *Adapter) connect(ctx context.Context, state *session, admit func(bridge.Event), interaction func(packet)) error {
 	var gateway struct {
 		URL string `json:"url"`
 	}
@@ -86,10 +113,10 @@ func (a *Adapter) connect(ctx context.Context, state *session, admit func(bridge
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	return a.loop(ctx, conn, state, admit)
+	return a.loop(ctx, conn, state, admit, interaction)
 }
 
-func (a *Adapter) loop(ctx context.Context, conn *websocket.Conn, state *session, admit func(bridge.Event)) error {
+func (a *Adapter) loop(ctx context.Context, conn *websocket.Conn, state *session, admit func(bridge.Event), interaction func(packet)) error {
 	conn.SetReadLimit(2 * 1024 * 1024)
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
@@ -110,7 +137,11 @@ func (a *Adapter) loop(ctx context.Context, conn *websocket.Conn, state *session
 	identify := map[string]any{"token": "QQBot " + token}
 	if state.id == "" || state.sequence == nil {
 		op = 2
-		identify["intents"], identify["shard"] = 1<<25, [2]int{0, 1}
+		intents := 1 << 25
+		if a.portalPageHandler != nil {
+			intents |= 1 << 26
+		}
+		identify["intents"], identify["shard"] = intents, [2]int{0, 1}
 	} else {
 		op = 6
 		identify["session_id"], identify["seq"] = state.id, *state.sequence
@@ -204,6 +235,8 @@ func (a *Adapter) loop(ctx context.Context, conn *websocket.Conn, state *session
 					a.ready.Store(true)
 				case "RESUMED":
 					a.ready.Store(true)
+				case "INTERACTION_CREATE":
+					interaction(event)
 				default:
 					if message, ok := normalized(event.Kind, event.Data); ok {
 						admit(message)

@@ -21,13 +21,14 @@ import (
 )
 
 type Adapter struct {
-	appID, appSecret string
-	apiURL, tokenURL string
-	client           *http.Client
-	ready            atomic.Bool
-	mu               sync.Mutex
-	token            string
-	expires          time.Time
+	appID, appSecret  string
+	apiURL, tokenURL  string
+	client            *http.Client
+	ready             atomic.Bool
+	mu                sync.Mutex
+	token             string
+	expires           time.Time
+	portalPageHandler func(context.Context, string, string, string) (int, func(context.Context))
 }
 
 func New(appID, appSecret string) *Adapter {
@@ -119,6 +120,9 @@ func (a *Adapter) request(ctx context.Context, method, endpoint, token string, b
 	}
 	if strings.Contains(res.Header.Get("Content-Type"), "text/html") {
 		return errors.New("QQ API returned HTML")
+	}
+	if method == "PUT" && strings.HasPrefix(req.URL.Path, "/interactions/") && reply == nil {
+		return nil // QQ acknowledges a button with a successful empty response.
 	}
 	if reply == nil {
 		reply = new(json.RawMessage)

@@ -228,7 +228,7 @@ func TestGatewayIdentifyAndResume(t *testing.T) {
 		err = a.loop(ctx, conn, &state, func(e bridge.Event) {
 			delivered = a.Ready() && e.Content == "/mc status"
 			stop()
-		})
+		}, func(packet) {})
 		stop()
 		_ = conn.Close()
 		server.Close()
