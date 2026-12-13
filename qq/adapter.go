@@ -170,8 +170,15 @@ func (a *Adapter) Send(ctx context.Context, group, text, replyID string) bridge.
 
 // SendReferencedReply returns QQ's reference index for the visible reply.
 func (a *Adapter) SendReferencedReply(ctx context.Context, event bridge.Event, text string) (bridge.Delivery, string) {
+	return a.SendSequencedReply(ctx, event, text, 1)
+}
+
+// SendSequencedReply sends one of several passive replies to the same QQ message.
+func (a *Adapter) SendSequencedReply(ctx context.Context, event bridge.Event, text string, sequence int) (bridge.Delivery, string) {
 	payload := map[string]any{"msg_type": 0, "content": text}
-	setReply(payload, event.ID)
+	if event.ID != "" {
+		payload["msg_id"], payload["msg_seq"] = event.ID, sequence
+	}
 	if event.MessageIndex != "" {
 		payload["message_reference"] = map[string]string{"message_id": event.MessageIndex}
 	}

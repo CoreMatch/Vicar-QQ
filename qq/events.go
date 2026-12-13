@@ -24,6 +24,7 @@ type groupMessage struct {
 	} `json:"message_scene"`
 	Author *struct {
 		MemberID string `json:"member_openid"`
+		Nickname string `json:"nickname"`
 		Bot      bool   `json:"bot"`
 	} `json:"author"`
 	Mentions []struct {
@@ -43,7 +44,8 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 		message.ID == "" || message.Group == "" || (message.Content == nil && !at) {
 		return bridge.Event{}, false
 	}
-	event := bridge.Event{Group: message.Group, ID: message.ID, Sender: message.Author.MemberID, Bot: message.Author.Bot}
+	event := bridge.Event{Group: message.Group, ID: message.ID, Sender: message.Author.MemberID,
+		SenderName: message.Author.Nickname, Bot: message.Author.Bot}
 	for _, extension := range message.Scene.Ext {
 		name, value, found := strings.Cut(extension, "=")
 		if !found {
@@ -60,6 +62,12 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 	textOnly := len(message.Attachments) == 0 &&
 		(len(message.Ark) == 0 || string(message.Ark) == "null" || string(message.Ark) == "false")
 	event.Quoted = textOnly && (string(message.MessageType) == "103" || (kindText && event.Reference != ""))
+	if event.Quoted && len(message.Elements) == 1 {
+		var element struct{ Content string }
+		if json.Unmarshal(message.Elements[0], &element) == nil {
+			event.QuotedText = quotedMessageText(element.Content)
+		}
+	}
 	event.Plain = textOnly && kindText && !event.Quoted && len(message.Elements) == 0
 	if message.Content != nil {
 		event.Content = *message.Content
@@ -94,4 +102,17 @@ func normalized(kind string, raw json.RawMessage) (bridge.Event, bool) {
 		event.Content = strings.TrimLeft(event.Content, " \t")
 	}
 	return event, true
+}
+
+func quotedMessageText(content string) string {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	text, found := strings.CutPrefix(content, "=== 消息 1 ===\n[消息内容]")
+	if !found || strings.Contains(text, "\n=== 消息 ") {
+		return ""
+	}
+	text, _, found = strings.Cut(text, "\n[消息类型]")
+	if !found {
+		return ""
+	}
+	return strings.TrimSpace(text)
 }

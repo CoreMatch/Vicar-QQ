@@ -59,6 +59,7 @@ func TestQuotedMentionKeepsOnlyTheReplyTextAndIndexes(t *testing.T) {
 }
 
 func TestSendReferencedReplyUsesSeparateQQIndexes(t *testing.T) {
+	sequences := make(chan int, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
 			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":"120"}`))
@@ -73,19 +74,44 @@ func TestSendReferencedReplyUsesSeparateQQIndexes(t *testing.T) {
 		}
 		if err := bridgeapi.Decode(r.Body, 8192, &payload); err != nil {
 			t.Error(err)
-		} else if payload.ID != "incoming" || payload.Sequence != 1 || payload.Reference.ID != "REFIDX_original" {
+		} else if payload.ID != "incoming" || payload.Reference.ID != "REFIDX_original" {
 			t.Errorf("unexpected QQ reply payload: %+v", payload)
 		}
+		sequences <- payload.Sequence
 		_, _ = w.Write([]byte(`{"id":"outgoing","ext_info":{"ref_idx":"REFIDX_answer"}}`))
 	}))
 	defer server.Close()
 	adapter := New("app", "secret")
 	adapter.apiURL, adapter.tokenURL = server.URL, server.URL+"/token"
-	result, ref := adapter.SendReferencedReply(context.Background(), bridge.Event{
+	event := bridge.Event{
 		Group: "group", ID: "incoming", MessageIndex: "REFIDX_original",
-	}, "answer")
+	}
+	result, ref := adapter.SendReferencedReply(context.Background(), event, "PyBot")
 	if result.Status != "delivered" || ref != "REFIDX_answer" {
 		t.Fatalf("unexpected delivery result: %+v, reference %q", result, ref)
+	}
+	for index, reply := range []string{"escalate_model called", "answer"} {
+		result, ref = adapter.SendSequencedReply(context.Background(), event, reply, index+2)
+		if result.Status != "delivered" || ref != "REFIDX_answer" {
+			t.Fatalf("unexpected delivery result: %+v, reference %q", result, ref)
+		}
+	}
+	for want := 1; want <= 3; want++ {
+		if got := <-sequences; got != want {
+			t.Errorf("QQ reply sequence = %d, want %d", got, want)
+		}
+	}
+}
+
+func TestNestedQuoteKeepsTheOuterReplyText(t *testing.T) {
+	raw := []byte(`{"id":"incoming","group_openid":"group","author":{"member_openid":"member"},` +
+		`"content":"<@bot> what’s my name","message_type":103,` +
+		`"message_scene":{"ext":["ref_msg_idx=TMP_quote"]},` +
+		`"msg_elements":[{"content":"=== 消息 1 ===\n[消息内容] 当前消息已分流到 pybot。\n\nNice to meet you, Samuel.\n[消息类型] 引用消息\n[关联消息]\n--- 第1条 ---\n    [消息内容] I am Samuel Cheston."}]}`)
+	event, ok := normalized("GROUP_AT_MESSAGE_CREATE", raw)
+	if !ok || !event.Quoted || event.Reference != "TMP_quote" || event.Content != "what’s my name" ||
+		event.QuotedText != "当前消息已分流到 pybot。\n\nNice to meet you, Samuel." {
+		t.Fatalf("unexpected quoted event: %+v, accepted = %v", event, ok)
 	}
 }
 
